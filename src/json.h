@@ -6,6 +6,8 @@
 static wchar_t json[CAP];
 static size_t pos;
 static bool reading, valid;
+static int formatVersion;
+static int modifierCount;
 static void emit(wchar_t c) {
   if (pos < CAP - 1)
     json[pos++] = c;
@@ -99,12 +101,15 @@ static void stringField(wchar_t *s, int size) {
 }
 static void modifiers(int *m) {
   token('[');
-  for (int i = 0; i < STAT_COUNT; i++) {
+  for (int i = 0; i < modifierCount; i++) {
     if (i)
       token(',');
-    number(&m[i], -99, 99);
+    number(&m[i], formatVersion == 1 ? -99 : -198,
+           formatVersion == 1 ? 99 : 198);
   }
   token(']');
+  if (reading && valid && formatVersion == 1)
+    inheritLegacy(m);
 }
 static void effectField(Effect *e) {
   token('[');
@@ -112,7 +117,7 @@ static void effectField(Effect *e) {
   token(',');
   if (!*e->name)
     valid = false;
-  number(&e->severity, 1, 4);
+  number(&e->severity, 1, formatVersion == 1 ? 4 : BENEFICIAL);
   token(',');
   modifiers(e->mod);
   token(']');
@@ -145,10 +150,30 @@ static bool transfer(bool readMode) {
     memset(&scratch, 0, sizeof scratch);
   Data *d = reading ? &scratch : &data;
   token('[');
-  token('1');
+  formatVersion = 3;
+  number(&formatVersion, 1, 3);
   token(',');
   number(&d->current, 0, 31);
   token(',');
+  if (formatVersion >= 3) {
+    token('[');
+    for (int i = 0; nextItem(i, &d->customCount, MAX_CUSTOM_SKILLS); i++) {
+      CustomSkill *skill = &d->custom[i];
+      token('[');
+      stringField(skill->name, 64);
+      token(',');
+      number(&skill->attribute, 0, STAT_COUNT - 1);
+      token(']');
+      if (!*skill->name || skill->attribute % 3) valid = false;
+      for (int j = 0; j < STAT_COUNT; j++)
+        if (wcscmp(skill->name, skills[j]) == 0) valid = false;
+      for (int j = 0; j < i; j++)
+        if (wcscmp(skill->name, d->custom[j].name) == 0) valid = false;
+    }
+    token(']');
+    token(',');
+  }
+  modifierCount = STAT_COUNT + d->customCount;
   token('[');
   for (int i = 0; nextItem(i, &d->templates, MAX_ITEMS); i++)
     effectField(&d->library[i]);
@@ -159,6 +184,10 @@ static bool transfer(bool readMode) {
     Profile *p = &d->people[i];
     token('[');
     stringField(p->name, 64);
+    if (formatVersion >= 2) {
+      token(',');
+      number(&p->gender, 0, 1);
+    }
     token(',');
     modifiers(p->base);
     token(',');
@@ -173,6 +202,10 @@ static bool transfer(bool readMode) {
       effectField(&a->effect);
       token(',');
       stringField(a->note, 256);
+      if (formatVersion >= 3) {
+        token(',');
+        number(&a->disabled, 0, 1);
+      }
       token(']');
     }
     token(']');
