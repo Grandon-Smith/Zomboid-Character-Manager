@@ -7,6 +7,22 @@ int main(void) {
   for (int i = 0; i <= BENEFICIAL; i++) assert(levels[i] && *levels[i]);
   defaults();
   assert(data.templates == 5 && data.profiles == 1);
+  assert(wcscmp(skills[0], L"Strength") == 0 && wcscmp(skills[1], L"Melee") == 0 &&
+         wcscmp(skills[2], L"Contest") == 0);
+  assert(wcscmp(skills[3], L"Dexterity") == 0 && wcscmp(skills[4], L"Contest") == 0 &&
+         wcscmp(skills[5], L"Dodge") == 0);
+  assert(wcscmp(skills[6], L"Endurance") == 0 &&
+         wcscmp(skills[9], L"Perception") == 0 &&
+         wcscmp(skills[12], L"Intelligence") == 0 &&
+         wcscmp(skills[13], L"Medicine") == 0 &&
+         wcscmp(skills[14], L"Nature") == 0 &&
+         wcscmp(skills[15], L"Charisma") == 0 &&
+         wcscmp(skills[18], L"Luck") == 0);
+  for (int i = 0; i < STAT_COUNT; i++)
+    assert(skillVisible(i) == !(DEFAULT_REMOVED_SKILLS & (1 << i)));
+  setModifier(player.base, 18, 3);
+  assert(player.base[18] == 3 && player.base[17] == 0);
+  assert(!addSkill(L"Contest", 3));
   setModifier(player.base, 3, 3);
   assert(player.base[4] == 3 && player.base[5] == 3);
   setModifier(player.base, 4, 4);
@@ -73,7 +89,7 @@ int main(void) {
          player.base[1] == 4 && player.base[2] == 3);
   assert(total(0) == 1 && total(1) == 2 && total(2) == 1);
   assert(data.library[0].mod[1] == -2);
-  assert(transfer(false) && json[1] == '3' && transfer(true));
+  assert(transfer(false) && json[1] == '5' && transfer(true));
   assert(total(1) == 2); // Reloading must not inherit twice.
   // Invalid versions and gender values leave live data untouched.
   json[1] = '9';
@@ -108,19 +124,28 @@ int main(void) {
   data.people[1].base[3] = -1;
   wcscpy(data.people[1].name, L"Other");
   assert(addSkill(L"Driving", 3));
-  assert(statCount() == 19 && attributeOf(18) == 3);
-  assert(player.base[18] == 4 && data.people[1].base[18] == -1);
-  assert(player.injuries[1].effect.mod[18] == -2);
-  assert(total(18) == 2);
+  assert(statCount() == 20 && attributeOf(19) == 3);
+  assert(player.base[19] == 4 && data.people[1].base[19] == -1);
+  assert(player.injuries[1].effect.mod[19] == -2);
+  assert(total(19) == 2);
   setModifier(player.base, 3, 5);
-  assert(player.base[18] == 5);
-  setModifier(player.base, 18, 7);
-  assert(player.base[3] == 5 && player.base[4] == 5 && total(18) == 5);
+  assert(player.base[19] == 5);
+  setModifier(player.base, 19, 7);
+  assert(player.base[3] == 5 && player.base[4] == 5 && total(19) == 5);
   assert(!addSkill(L"Driving", 0) && !addSkill(L"Melee", 0) && !addSkill(L"", 0));
   assert(!addSkill(L"Invalid", 4));
+  assert(removeSkill(19));
+  assert(data.customCount == 0 && data.people[1].base[19] == 0);
+  assert(data.people[1].injuries[1].effect.mod[19] == 0);
+  assert(removeSkill(14) && !skillVisible(14) && !removeSkill(14));
+  assert(!removeSkill(15)); // Attributes remain available for their skills.
+  assert(transfer(false) && transfer(true) && !skillVisible(14));
+  assert(addSkill(L"Driving", 3));
   assert(transfer(false) && transfer(true));
-  assert(data.customCount == 1 && wcscmp(statName(18), L"Driving") == 0);
-  assert(total(18) == 5 && player.injuries[2].disabled);
+  assert(data.customCount == 1 && wcscmp(statName(19), L"Driving") == 0);
+  assert(total(19) == player.base[19] + player.injuries[0].effect.mod[19] +
+         player.injuries[1].effect.mod[19] + player.injuries[2].effect.mod[19] &&
+         player.injuries[2].disabled);
   for (int i = 1; i < MAX_CUSTOM_SKILLS; i++) {
     wchar_t name[64];
     swprintf(name, 64, L"Custom %d", i);
@@ -132,5 +157,52 @@ int main(void) {
   wcscpy(json, L"[2,0,[],[[\"Old\",0,[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[[0,[\"Rested\",5,[1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]],\"\"]]]]]");
   assert(transfer(true) && data.customCount == 0 && !player.injuries[0].disabled);
   assert(total(0) == 1 && beneficial(0));
+  defaults();
+  wcscpy(data.library[0].name, L"Shared");
+  wcscpy(player.injuries[0].effect.name, L"Shared");
+  wcscpy(player.injuries[1].effect.name, L"Keep");
+  player.count = 2;
+  data.profiles = 2;
+  wcscpy(data.people[1].name, L"Second");
+  wcscpy(data.people[1].injuries[0].effect.name, L"Shared");
+  wcscpy(data.people[1].injuries[1].effect.name, L"Keep");
+  data.people[1].count = 2;
+  removeTemplateInstances(L"Shared");
+  assert(player.count == 1 && wcscmp(player.injuries[0].effect.name, L"Keep") == 0);
+  assert(data.people[1].count == 1 && wcscmp(data.people[1].injuries[0].effect.name, L"Keep") == 0);
+  wcscpy(json, L"[4,0,[[\"Driving\",3]],0,[],[[\"Old\",0,[2,0,9,3,8,7,4,6,5,1,2,3,5,4,3,2,1,0,7],[]]]]");
+  assert(transfer(true));
+  assert(data.customCount == 1 && attributeOf(19) == 3 && player.base[19] == 7);
+  assert(player.base[18] == 0 && player.base[2] == 2 && player.base[4] == 3 &&
+         player.base[5] == 3 && player.base[13] == 5 && player.base[14] == 5);
+  assert(data.removedSkills == DEFAULT_REMOVED_SKILLS);
+  assert(transfer(false) && json[1] == '5' && transfer(true) && player.base[19] == 7);
+  setModifier(player.base, 18, 4);
+  assert(addSkill(L"Fortune", 18) && attributeOf(20) == 18 && player.base[20] == 4);
+  assert(transfer(false) && transfer(true) && player.base[20] == 4);
+  defaults();
+  Effect loss = {L"Amputation", LIMB_LOSS, {0}};
+  player.injuries[0] = (Injury){10, data.library[1], L""};
+  player.injuries[1] = (Injury){11, data.library[0], L""};
+  player.injuries[2] = (Injury){9, loss, L""};
+  player.injuries[3] = (Injury){15, data.library[4], L""};
+  player.injuries[4] = (Injury){0, data.library[2], L""};
+  player.count = 5;
+  deactivateDistalConditions(&player);
+  assert(player.injuries[0].disabled && player.injuries[1].disabled);
+  assert(!player.injuries[3].disabled && !player.injuries[4].disabled);
+  assert(severity(9) == LIMB_LOSS && severity(10) == LIMB_LOSS &&
+         severity(11) == LIMB_LOSS && severity(15) == 4 && severity(8) == 0);
+  assert(transfer(false) && transfer(true) && player.injuries[0].disabled);
+  player.injuries[0].disabled = 0;
+  deactivateDistalConditions(&player);
+  assert(player.injuries[0].disabled);
+  player.injuries[2].disabled = 1;
+  assert(severity(10) == 0 && severity(11) == 0);
+  player.injuries[0].disabled = 0;
+  assert(severity(10) == 2);
+  player.injuries[2].disabled = 0;
+  player.injuries[0].disabled = 0;
+  assert(transfer(false) && transfer(true) && player.injuries[0].disabled);
   puts("Model and JSON checks passed");
 }

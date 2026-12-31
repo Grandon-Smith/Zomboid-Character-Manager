@@ -5,9 +5,12 @@
 
 static int scenario;
 static bool checked;
+static bool templateSecondaryYes;
+static int templateSecondaryCount;
 static void CALLBACK addCustomSkillDialog(HWND w, UINT msg, UINT_PTR timer, DWORD time) {
   (void)w; (void)msg; (void)time;
   KillTimer(NULL, timer);
+  assert(GetDlgItem(dialog, SKILL_TAB_ADD) && GetDlgItem(dialog, SKILL_TAB_REMOVE));
   SetWindowText(skillNameBox, L"Driving");
   selectRow(skillAttributeBox, 1);
   SendMessage(dialog, WM_COMMAND, IDOK, 0);
@@ -16,14 +19,14 @@ static void CALLBACK editCustomSkillDialog(HWND w, UINT msg, UINT_PTR timer, DWO
   (void)w; (void)msg; (void)time;
   KillTimer(NULL, timer);
   assert(!GetDlgItem(dialog, 610));
-  assert(GetParent(fields[18]) == statGrid && GetParent(statGrid) == dialog);
+  assert(GetParent(fields[19]) == statGrid && GetParent(statGrid) == dialog);
   selectRow(fields[3], 3); // +5, inherited by all Dexterity skills.
   SendMessage(dialog, WM_COMMAND, MAKEWPARAM(ATTRIBUTE_ID + 3, CBN_SELCHANGE),
               (LPARAM)fields[3]);
   wchar_t value[16];
-  GetWindowText(fields[18], value, 16);
+  GetWindowText(fields[19], value, 16);
   assert(wcscmp(value, L"5") == 0);
-  SetWindowText(fields[18], L"9");
+  SetWindowText(fields[19], L"9");
   assert(acceptForm());
   DestroyWindow(dialog);
   checked = true;
@@ -39,6 +42,7 @@ static void CALLBACK checkFullEditor(HWND w, UINT msg, UINT_PTR timer, DWORD tim
   GetClientRect(statGrid, &viewport);
   assert(gridHeight > viewport.bottom);
   for (int i = 0; i < statCount(); i++) {
+    if (!skillVisible(i)) continue;
     assert(IsWindow(fields[i]) && GetParent(fields[i]) == statGrid);
     revealField(fields[i]);
     RECT field;
@@ -73,7 +77,7 @@ static void checkCustomSkillsAndToggles(void) {
   memset(collapsed, 0, sizeof collapsed);
   assert(SetTimer(NULL, 0, 30, addCustomSkillDialog));
   newSkillForm();
-  assert(skillAdded && data.customCount == 1 && attributeOf(18) == 3);
+  assert(skillAdded && data.customCount == 1 && attributeOf(19) == 3);
   assert(GetFileAttributes(L"survivors.json") != INVALID_FILE_ATTRIBUTES);
   for (int kind = BASE; kind <= ADD; kind += ADD - BASE) {
     checked = false;
@@ -81,8 +85,8 @@ static void checkCustomSkillsAndToggles(void) {
     form(kind, 0);
     assert(checked);
   }
-  assert(player.base[18] == 9 && player.injuries[0].effect.mod[18] == 9);
-  assert(!player.injuries[0].disabled && total(18) == 18);
+  assert(player.base[19] == 9 && player.injuries[0].effect.mod[19] == 9);
+  assert(!player.injuries[0].disabled && total(19) == 18);
   region = -1;
   skillScroll = 0;
   HDC screen = GetDC(NULL), target = CreateCompatibleDC(screen);
@@ -98,12 +102,12 @@ static void checkCustomSkillsAndToggles(void) {
   int x = view.left + MulDiv(600, view.right - view.left, 1040);
   int y = view.top + MulDiv(231, view.bottom - view.top, 660);
   mainProc(window, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-  assert(player.injuries[0].disabled && total(18) == 9 && severity(0) == 0);
-  describeBonus(18, bonusDetails, 16384);
+  assert(player.injuries[0].disabled && total(19) == 9 && severity(0) == 0);
+  describeBonus(19, bonusDetails, 16384);
   assert(!wcsstr(bonusDetails, L"Deep wound"));
   assert(transfer(true) && player.injuries[0].disabled); // Last saved JSON.
   mainProc(window, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-  assert(!player.injuries[0].disabled && total(18) == 18);
+  assert(!player.injuries[0].disabled && total(19) == 18);
   for (int i = 1; i < MAX_CUSTOM_SKILLS; i++) {
     wchar_t name[64];
     swprintf(name, 64, L"Extra %d", i);
@@ -132,6 +136,58 @@ static void checkCustomSkillsAndToggles(void) {
   DeleteFile(L"survivors.tmp");
   assert(SetCurrentDirectory(previousDirectory));
   assert(RemoveDirectory(tempDir));
+}
+static void CALLBACK confirmSkillRemoval(HWND w, UINT msg, UINT_PTR timer, DWORD time) {
+  (void)w; (void)msg; (void)time;
+  KillTimer(NULL, timer);
+  HWND confirmation = FindWindow(NULL, L"Remove skill");
+  assert(confirmation);
+  SendMessage(confirmation, WM_COMMAND, IDYES, 0);
+}
+static void CALLBACK clickRemoveTab(HWND w, UINT msg, UINT_PTR timer, DWORD time) {
+  (void)w; (void)msg; (void)time;
+  KillTimer(NULL, timer);
+  SendMessage(dialog, WM_COMMAND, SKILL_TAB_REMOVE, 0);
+  assert(GetDlgItem(dialog, SKILL_SELECT));
+  assert(!GetDlgItem(dialog, SKILL_TAB_ADD + 2));
+  selectRow(skillSelectBox, 0);
+  SendMessage(dialog, WM_COMMAND, SKILL_REMOVE, 0);
+}
+static void checkRemovalTabs(void) {
+  defaults();
+  addSkill(L"Driving", 3);
+  addSkill(L"Cooking", 0);
+  skillRemoveMode = true;
+  dialog = auxiliaryForm(window, L"NewSkillZM", L"Manage skills", skillProc, 520, 330);
+  assert(dialog);
+  renderSkillForm();
+  assert(GetDlgItem(dialog, SKILL_SELECT) && GetDlgItem(dialog, SKILL_REMOVE));
+  SendMessage(dialog, WM_COMMAND, MAKEWPARAM(SKILL_TAB_ADD, BN_KILLFOCUS),
+              (LPARAM)GetDlgItem(dialog, SKILL_TAB_ADD));
+  assert(skillRemoveMode && GetDlgItem(dialog, SKILL_SELECT));
+  SendMessage(dialog, WM_COMMAND, SKILL_TAB_ADD, 0);
+  assert(!GetDlgItem(dialog, SKILL_SELECT) && GetDlgItem(dialog, SKILL_NAME));
+  SendMessage(dialog, WM_COMMAND, SKILL_TAB_REMOVE, 0);
+  assert(!GetDlgItem(dialog, SKILL_NAME) && GetDlgItem(dialog, SKILL_SELECT));
+  RECT removeBounds;
+  GetWindowRect(GetDlgItem(dialog, SKILL_REMOVE), &removeBounds);
+  assert(removeBounds.top > 0);
+  assert(GetDlgItem(dialog, SKILL_TAB_ADD) && GetDlgItem(dialog, SKILL_TAB_REMOVE));
+  selectRow(skillSelectBox, 0);
+  assert(removeSkill(STAT_COUNT));
+  DestroyWindow(dialog);
+  assert(data.customCount == 1 && wcscmp(statName(19), L"Cooking") == 0);
+  wcscpy(data.library[0].name, L"Shared");
+  player.injuries[0] = (Injury){0, data.library[0], L""};
+  player.injuries[1] = (Injury){0, data.library[1], L""};
+  player.count = 2;
+  data.profiles = 2;
+  wcscpy(data.people[1].name, L"Second");
+  data.people[1].injuries[0] = (Injury){1, data.library[0], L""};
+  data.people[1].count = 1;
+  removeTemplateInstances(L"Shared");
+  assert(player.count == 1 && wcscmp(player.injuries[0].effect.name, L"Sprain") == 0);
+  assert(data.people[1].count == 0);
 }
 static void checkHealthAndCollapse(void) {
   defaults();
@@ -207,6 +263,7 @@ static void checkResizing(void) {
     assert(canvasPoint(view, &buttonPoint) && hit(buttonPoint) == 1);
     for (int stat = 0; stat < STAT_COUNT; stat++) {
       int y = statY(stat);
+      if (y < 0) continue;
       assert(hit((POINT){720, y + 12}) == -1);
       assert(hit((POINT){910, y + 12}) == -1);
       assert(hit((POINT){980, y + 12}) == ROLL_ID + stat);
@@ -244,7 +301,7 @@ static void checkBonusTooltip(void) {
   player.count = 3;
   describeBonus(4, bonusDetails, 16384);
   assert(wcsstr(bonusDetails, L"Base Dexterity: +3"));
-  assert(wcsstr(bonusDetails, L"Firearms: +1\r\n"));
+  assert(wcsstr(bonusDetails, L"Contest: +1\r\n"));
   assert(wcsstr(bonusDetails, L"Deep wound (Right forearm): -2"));
   assert(wcsstr(bonusDetails, L"Deep wound (Left forearm): -2"));
   assert(wcsstr(bonusDetails, L"Blurred vision (Whole body): -1"));
@@ -253,10 +310,10 @@ static void checkBonusTooltip(void) {
   assert(!wcsstr(bonusDetails, L"Blurred vision"));
   assert(total(4) == -1);
   describeBonus(5, bonusDetails, 16384);
-  assert(!wcsstr(bonusDetails, L"Sneaking:"));
+  assert(!wcsstr(bonusDetails, L"Dodge:"));
   player.base[4] = 1;
   describeBonus(4, bonusDetails, 16384);
-  assert(wcsstr(bonusDetails, L"Firearms: -2\r\n"));
+  assert(wcsstr(bonusDetails, L"Contest: -2\r\n"));
   player.base[4] = 4;
   describeBonus(0, bonusDetails, 16384);
   assert(wcscmp(bonusDetails, L"Base Strength: +0\r\n") == 0);
@@ -265,7 +322,7 @@ static void checkBonusTooltip(void) {
   assert(SendMessage(bonusTooltip, TTM_GETTOOLCOUNT, 0, 0) == STAT_COUNT);
   NMTTDISPINFOW notification = {0};
   notification.hdr.hwndFrom = bonusTooltip;
-  notification.hdr.idFrom = 5; // Firearms.
+  notification.hdr.idFrom = 5; // Dexterity Contest.
   notification.hdr.code = TTN_GETDISPINFOW;
   mainProc(window, WM_NOTIFY, 0, (LPARAM)&notification);
   assert(wcsstr(notification.lpszText, L"Base Dexterity: +3"));
@@ -380,12 +437,16 @@ static void CALLBACK checkDialog(HWND w, UINT msg, UINT_PTR timer, DWORD time) {
     expectText(fields[1], L"-2");
     expectText(fields[2], L"3");
   } else if (scenario == 2) {
+    RECT grid;
+    GetClientRect(statGrid, &grid);
+    assert(gridHeight <= grid.bottom && gridScroll == 0);
+    assert(IsWindow(fields[18])); // Luck is visible without scrolling.
     assert(choice(genderBox) == 0);
     SetWindowText(titleBox, L"Male test survivor");
     assert(acceptForm());
     assert(data.profiles == 2 && player.gender == 0 && total(1) == 0);
   } else {
-    assert(SendMessage(levelBox, CB_GETCOUNT, 0, 0) == BENEFICIAL);
+    assert(SendMessage(levelBox, CB_GETCOUNT, 0, 0) == LIMB_LOSS);
     selectRow(levelBox, BENEFICIAL - 1);
     changeAttribute(0, -8);
     expectText(fields[1], L"-8");
@@ -454,7 +515,10 @@ int main(void) {
   checkBonusTooltip();
   checkRollResults();
   checkHealthAndCollapse();
+  draw();
+  assert(!IsRectEmpty(&hits[280]) && !IsRectEmpty(&hits[281]));
   checkCustomSkillsAndToggles();
+  checkRemovalTabs();
   for (int i = 1; i < PARTS; i++) DeleteObject(shapes[i]);
   DeleteObject(bodyOutline);
   DestroyWindow(window);

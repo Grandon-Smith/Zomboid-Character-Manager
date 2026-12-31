@@ -45,7 +45,7 @@ static void number(int *value, int low, int high) {
   if (json[pos] < '0' || json[pos] > '9')
     valid = false;
   while (json[pos] >= '0' && json[pos] <= '9') {
-    if (v > 10000) {
+    if (v > 1000000) {
       valid = false;
       return;
     }
@@ -117,7 +117,7 @@ static void effectField(Effect *e) {
   token(',');
   if (!*e->name)
     valid = false;
-  number(&e->severity, 1, formatVersion == 1 ? 4 : BENEFICIAL);
+  number(&e->severity, 1, formatVersion == 1 ? 4 : LIMB_LOSS);
   token(',');
   modifiers(e->mod);
   token(']');
@@ -142,6 +142,12 @@ static bool nextItem(int i, int *count, int max) {
     emit('\n');
   return true;
 }
+static void migratePreviousModifiers(int *m, int customCount) {
+  memmove(m + STAT_COUNT, m + 18, customCount * sizeof *m);
+  m[18] = 0;
+  m[2] = m[0]; m[4] = m[3]; m[5] = m[3];
+  m[13] = m[12]; m[14] = m[12];
+}
 static bool transfer(bool readMode) {
   reading = readMode;
   valid = true;
@@ -150,8 +156,8 @@ static bool transfer(bool readMode) {
     memset(&scratch, 0, sizeof scratch);
   Data *d = reading ? &scratch : &data;
   token('[');
-  formatVersion = 3;
-  number(&formatVersion, 1, 3);
+  formatVersion = 5;
+  number(&formatVersion, 1, 5);
   token(',');
   number(&d->current, 0, 31);
   token(',');
@@ -162,18 +168,22 @@ static bool transfer(bool readMode) {
       token('[');
       stringField(skill->name, 64);
       token(',');
-      number(&skill->attribute, 0, STAT_COUNT - 1);
+      number(&skill->attribute, 0, formatVersion < 5 ? 17 : STAT_COUNT - 1);
       token(']');
-      if (!*skill->name || skill->attribute % 3) valid = false;
-      for (int j = 0; j < STAT_COUNT; j++)
-        if (wcscmp(skill->name, skills[j]) == 0) valid = false;
+      if (!*skill->name || !isAttribute(skill->attribute)) valid = false;
       for (int j = 0; j < i; j++)
         if (wcscmp(skill->name, d->custom[j].name) == 0) valid = false;
     }
     token(']');
     token(',');
   }
-  modifierCount = STAT_COUNT + d->customCount;
+  if (formatVersion >= 4) {
+    number(&d->removedSkills, 0, (1 << (formatVersion < 5 ? 18 : STAT_COUNT)) - 1);
+    for (int i = 0; i < STAT_COUNT; i += 3)
+      if (d->removedSkills & (1 << i)) valid = false;
+    token(',');
+  }
+  modifierCount = (formatVersion < 5 ? 18 : STAT_COUNT) + d->customCount;
   token('[');
   for (int i = 0; nextItem(i, &d->templates, MAX_ITEMS); i++)
     effectField(&d->library[i]);
@@ -217,6 +227,19 @@ static bool transfer(bool readMode) {
     space();
     if (!valid || json[pos] || d->current >= d->profiles)
       return false;
+    if (formatVersion < 5) {
+      d->removedSkills = (d->removedSkills & (1 << 1)) | DEFAULT_REMOVED_SKILLS;
+      for (int t = 0; t < d->templates; t++)
+        migratePreviousModifiers(d->library[t].mod, d->customCount);
+      for (int p = 0; p < d->profiles; p++) {
+        Profile *profile = &d->people[p];
+        migratePreviousModifiers(profile->base, d->customCount);
+        for (int j = 0; j < profile->count; j++)
+          migratePreviousModifiers(profile->injuries[j].effect.mod, d->customCount);
+      }
+    }
+    for (int p = 0; p < d->profiles; p++)
+      deactivateDistalConditions(&d->people[p]);
     data = scratch;
   } else
     json[pos] = 0;

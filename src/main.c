@@ -11,7 +11,7 @@ static HINSTANCE instance;
 static HWND bonusTooltip;
 static HWND statGrid;
 static int gridScroll, gridHeight, gridGroup;
-static int groupTop[6], groupBottom[6];
+static int groupTop[ATTRIBUTE_COUNT], groupBottom[ATTRIBUTE_COUNT];
 static HBRUSH groupBrush[2];
 static LRESULT CALLBACK formProc(HWND, UINT, WPARAM, LPARAM);
 static HWND skillNameBox, skillAttributeBox;
@@ -24,7 +24,16 @@ static wchar_t bonusDetails[16384];
 static int region = -1, page, mode, indexEdit;
 static bool dirty, saved;
 enum { BASE = 1, NEW_PERSON, SWITCH, ADD, EDIT, LIBRARY };
-enum { ATTRIBUTE_ID = 200 };
+enum { ATTRIBUTE_ID = 200, SKILL_TAB_ADD = 620, SKILL_TAB_REMOVE,
+       SKILL_REMOVE, SKILL_SELECT, SKILL_NAME_LABEL, SKILL_NAME,
+       SKILL_ATTRIBUTE_LABEL, SKILL_ATTRIBUTE, SKILL_DESCRIPTION,
+       CUSTOM_ROLL_ID = 710, NOTES_ID };
+static HWND skillSelectBox;
+static bool skillRemoveMode;
+static void renderSkillForm(void);
+static HWND skillSelectBox;
+static bool skillRemoveMode;
+static void renderSkillForm(void);
 static void anatomy(void);
 static void commit(void) {
   dirty = !save();
@@ -119,7 +128,7 @@ static LRESULT CALLBACK gridProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     RECT client;
     GetClientRect(w, &client);
     FillRect(target, &client, GetSysColorBrush(COLOR_BTNFACE));
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ATTRIBUTE_COUNT; i++) {
       RECT row = {0, groupTop[i] - gridScroll, client.right, groupBottom[i] - gridScroll};
       FillRect(target, &row, groupBrush[i % 2]);
     }
@@ -142,7 +151,8 @@ static void createStatGrid(void) {
   HWND parent = dialog;
   statGrid = CreateWindowEx(WS_EX_CONTROLPARENT, wc.lpszClassName, L"",
       WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
-      20, 238, 660, 256, parent, NULL, instance, NULL);
+      20, 238, 660, mode == NEW_PERSON ? 288 : 256,
+      parent, NULL, instance, NULL);
   dialog = statGrid;
   gridScroll = 0;
   int top = 0;
@@ -158,7 +168,7 @@ static void createStatGrid(void) {
     }
     int skill = 0;
     for (int i = 0; i < statCount(); i++) {
-      if (isAttribute(i) || attributeOf(i) != attribute) continue;
+      if (isAttribute(i) || !skillVisible(i) || attributeOf(i) != attribute) continue;
       int x = 245 + 195 * (skill % 2), y = top + 4 + 33 * (skill / 2);
       label(statName(i), x, y + 3, 116);
       fields[i] = edit(x + 119, y, 66, 4);
@@ -185,6 +195,7 @@ static void fill(void) {
   else
     selectRow(levelBox, e->severity - 1);
   for (int j = 0; j < statCount(); j++) {
+    if (!skillVisible(j)) continue;
     wchar_t s[16];
     int value = mode == BASE ? player.base[j] : e->mod[j];
     if (isAttribute(j))
@@ -212,6 +223,7 @@ static bool acceptForm(void) {
   if (!*e.name)
     return false;
   for (int j = 0; j < statCount(); j++) {
+    if (!skillVisible(j)) continue;
     if (isAttribute(j)) {
       int selected = choice(fields[j]);
       if (selected < 0) {
@@ -259,6 +271,7 @@ static bool acceptForm(void) {
       a->part = part;
       a->effect = e;
       GetWindowText(noteBox, a->note, 256);
+      deactivateDistalConditions(&player);
       region = part;
       page = 0;
     }
@@ -273,13 +286,14 @@ static LRESULT CALLBACK formProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (id >= ATTRIBUTE_ID && id < ATTRIBUTE_ID + STAT_COUNT &&
         HIWORD(wp) == CBN_SELCHANGE) {
       int i = id - ATTRIBUTE_ID;
-      if (i % 3 == 0 && choice(fields[i]) >= 0) {
+      if (isAttribute(i) && choice(fields[i]) >= 0) {
         wchar_t s[16];
         swprintf(s, 16, L"%d", 8 - choice(fields[i]));
-        SetWindowText(fields[i + 1], s);
-        SetWindowText(fields[i + 2], s);
+        for (int j = 0; j < statCount(); j++)
+          if (j != i && !isAttribute(j) && skillVisible(j) && attributeOf(j) == i)
+            SetWindowText(fields[j], s);
         for (int j = STAT_COUNT; j < statCount(); j++)
-          if (attributeOf(j) == i) SetWindowText(fields[j], s);
+          if (skillVisible(j) && attributeOf(j) == i) SetWindowText(fields[j], s);
       }
       return 0;
     }
@@ -300,8 +314,14 @@ static LRESULT CALLBACK formProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
           int i = selector ? choice(selector) : -1;
           if (i < 0 || i >= data.templates)
             return 0;
+          wchar_t templateName[64];
+          wcscpy(templateName, data.library[i].name);
+          bool removeInstances = MessageBox(
+              w, L"Also remove every applied instance of this template from all characters?",
+              L"Remove applied conditions", MB_YESNO | MB_ICONQUESTION) == IDYES;
           Effect *a = &data.library[i];
           memmove(a, a + 1, (--data.templates - i) * sizeof *a);
+          if (removeInstances) removeTemplateInstances(templateName);
         }
       } else if (!acceptForm()) {
         MessageBox(w, L"Enter a name, choose attributes from +8 to -8, "
@@ -334,7 +354,7 @@ static void form(int kind, int idx) {
                       L"Condition library"};
   RECT r;
   GetWindowRect(window, &r);
-  int height = kind == SWITCH ? 178 : 600;
+  int height = kind == SWITCH ? 178 : kind == NEW_PERSON ? 632 : 600;
   int width = kind == SWITCH ? 600 : 700;
   dialog = CreateWindow(
       L"FormZM", titles[kind], WS_POPUP | WS_CAPTION | WS_SYSMENU,
@@ -376,7 +396,7 @@ static void form(int kind, int idx) {
     if (kind >= ADD) {
       label(L"Severity", 20, 102 + headerShift, 95);
       levelBox = combo(120, 98 + headerShift, 130, 0);
-      for (int i = 1; i <= BENEFICIAL; i++)
+      for (int i = 1; i <= LIMB_LOSS; i++)
         option(levelBox, levels[i]);
       if (kind != LIBRARY) {
         label(L"Location", 265, 102, 85);
@@ -421,10 +441,33 @@ static void form(int kind, int idx) {
 }
 static bool skillAdded;
 static LRESULT CALLBACK skillProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
+  if (msg == WM_COMMAND && LOWORD(wp) == SKILL_TAB_ADD && HIWORD(wp) == BN_CLICKED) {
+    skillRemoveMode = false;
+    renderSkillForm();
+    return 0;
+  }
+  if (msg == WM_COMMAND && LOWORD(wp) == SKILL_TAB_REMOVE && HIWORD(wp) == BN_CLICKED) {
+    skillRemoveMode = true;
+    renderSkillForm();
+    return 0;
+  }
+  if (msg == WM_COMMAND && LOWORD(wp) == SKILL_REMOVE && HIWORD(wp) == BN_CLICKED) {
+    int selected = choice(skillSelectBox);
+    if (selected < 0) return 0;
+    if (MessageBox(w, L"Remove this skill from every character, condition, and template? This cannot be undone.",
+                   L"Remove skill", MB_YESNO | MB_ICONWARNING) != IDYES) return 0;
+    int index = (int)SendMessage(skillSelectBox, CB_GETITEMDATA, selected, 0);
+    if (!removeSkill(index)) return 0;
+    skillAdded = true;
+    DestroyWindow(w);
+    return 0;
+  }
+  if (msg == WM_COMMAND && LOWORD(wp) == IDOK && HIWORD(wp) == BN_CLICKED) {
     wchar_t name[64];
     GetWindowText(skillNameBox, name, 64);
-    if (!addSkill(name, choice(skillAttributeBox) * 3)) {
+    int selected = choice(skillAttributeBox);
+    int attribute = selected < 0 ? -1 : selected * 3;
+    if (!addSkill(name, attribute)) {
       MessageBox(w, L"Enter a unique skill name and choose an attribute. Maximum: 24 custom skills.",
                  L"Check skill", MB_ICONWARNING);
       return 0;
@@ -433,11 +476,50 @@ static LRESULT CALLBACK skillProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     DestroyWindow(w);
     return 0;
   }
-  if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) {
+  if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL && HIWORD(wp) == BN_CLICKED) {
     DestroyWindow(w);
     return 0;
   }
   return DefWindowProc(w, msg, wp, lp);
+}
+static void renderSkillForm(void) {
+  for (int id = SKILL_TAB_ADD; id <= SKILL_DESCRIPTION; id++) {
+    HWND old = GetDlgItem(dialog, id);
+    if (old) DestroyWindow(old);
+  }
+  HWND oldAdd = GetDlgItem(dialog, IDOK);
+  if (oldAdd) DestroyWindow(oldAdd);
+  HWND add = control(L"BUTTON", L"Add skill", WS_TABSTOP | BS_PUSHBUTTON,
+                     20, 18, 230, 34, SKILL_TAB_ADD);
+  HWND remove = control(L"BUTTON", L"Remove skill", WS_TABSTOP | BS_PUSHBUTTON,
+                        260, 18, 230, 34, SKILL_TAB_REMOVE);
+  SendMessage(add, BM_SETSTATE, !skillRemoveMode, 0);
+  SendMessage(remove, BM_SETSTATE, skillRemoveMode, 0);
+  if (skillRemoveMode) {
+    control(L"STATIC", L"Custom skill", SS_LEFT, 30, 84, 110, 22, SKILL_NAME_LABEL);
+    skillSelectBox = combo(145, 80, 345, SKILL_SELECT);
+    for (int i = 0; i < statCount(); i++)
+      if (!isAttribute(i) && skillVisible(i)) {
+        int row = (int)SendMessage(skillSelectBox, CB_ADDSTRING, 0, (LPARAM)statName(i));
+        SendMessage(skillSelectBox, CB_SETITEMDATA, row, i);
+      }
+    selectRow(skillSelectBox, 0);
+    control(L"BUTTON", L"Remove", WS_TABSTOP | BS_DEFPUSHBUTTON,
+            390, 205, 100, 32, SKILL_REMOVE);
+  } else {
+    control(L"STATIC", L"Name", SS_LEFT, 30, 84, 100, 22, SKILL_NAME_LABEL);
+    skillNameBox = control(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
+                           145, 80, 345, 25, SKILL_NAME);
+    SendMessage(skillNameBox, EM_SETLIMITTEXT, 63, 0);
+    control(L"STATIC", L"Attribute", SS_LEFT, 30, 132, 100, 22, SKILL_ATTRIBUTE_LABEL);
+    skillAttributeBox = combo(145, 128, 345, SKILL_ATTRIBUTE);
+    for (int i = 0; i < STAT_COUNT; i += 3) option(skillAttributeBox, skills[i]);
+    selectRow(skillAttributeBox, 0);
+    control(L"STATIC", L"Shared across characters; starts with the linked attribute's bonus.",
+            SS_LEFT, 25, 178, 470, 22, SKILL_DESCRIPTION);
+    control(L"BUTTON", L"Add", WS_TABSTOP | BS_DEFPUSHBUTTON,
+            390, 205, 100, 32, IDOK);
+  }
 }
 static HWND auxiliaryForm(HWND owner, LPCWSTR cls, LPCWSTR title,
                           WNDPROC proc, int width, int height) {
@@ -468,21 +550,15 @@ static void auxiliaryLoop(HWND owner, HWND child) {
 }
 static void newSkillForm(void) {
   HWND previous = dialog;
-  dialog = auxiliaryForm(window, L"NewSkillZM", L"Add skill", skillProc, 520, 230);
+  dialog = auxiliaryForm(window, L"NewSkillZM", L"Manage skills", skillProc, 520, 330);
   if (!dialog) { dialog = previous; return; }
-  label(L"Name", 20, 24, 100);
-  skillNameBox = edit(140, 20, 350, 63);
-  label(L"Attribute", 20, 69, 100);
-  skillAttributeBox = combo(140, 65, 350, 0);
-  for (int i = 0; i < STAT_COUNT; i += 3) option(skillAttributeBox, skills[i]);
-  selectRow(skillAttributeBox, 0);
-  label(L"Shared across characters; starts with the linked attribute's bonus.", 20, 115, 480);
-  control(L"BUTTON", L"Cancel", WS_TABSTOP, 270, 175, 100, 32, IDCANCEL);
-  control(L"BUTTON", L"Add", WS_TABSTOP | BS_DEFPUSHBUTTON, 390, 175, 100, 32, IDOK);
+  skillRemoveMode = false;
+  renderSkillForm();
+  control(L"BUTTON", L"Cancel", WS_TABSTOP, 210, 270, 100, 32, IDCANCEL);
   skillAdded = false;
   auxiliaryLoop(window, dialog);
   dialog = previous;
-  if (skillAdded) { revealSkill(statCount() - 1); createBonusTooltip(); commit(); }
+  if (skillAdded) { createBonusTooltip(); commit(); }
 }
 #define DARK 0x141615
 #define PANEL 0x222422
@@ -493,13 +569,14 @@ static void newSkillForm(void) {
 #define GREEN 0x92cd9e
 #define RED 0x7776ef
 static COLORREF colors[] = {0x939b95, 0x72d4e6, 0x4085e5, 0x434cca, 0x883d97,
-                            RGB(95, 170, 220)};
+                            RGB(95, 170, 220), RGB(65, 68, 66)};
 static HDC dc;
 static HRGN shapes[PARTS];
 static HRGN bodyOutline;
-static bool collapsed[STAT_COUNT / 3];
+static bool collapsed[ATTRIBUTE_COUNT];
 enum { ROLL_ID = 200, COLLAPSE_ID = 250, TOGGLE_ID = 270, ROW_HEIGHT = 26 };
 static int skillScroll;
+static wchar_t skillNotes[4096];
 static int rawStatY(int i) {
   int y = 115;
   for (int attribute = 0; attribute < STAT_COUNT; attribute += 3) {
@@ -507,7 +584,7 @@ static int rawStatY(int i) {
     y += ROW_HEIGHT;
     if (!collapsed[attribute / 3])
       for (int j = 0; j < statCount(); j++)
-        if (!isAttribute(j) && attributeOf(j) == attribute) {
+        if (!isAttribute(j) && skillVisible(j) && attributeOf(j) == attribute) {
           if (i == j) return y;
           y += ROW_HEIGHT;
         }
@@ -518,12 +595,14 @@ static int rawStatY(int i) {
 static int maxSkillScroll(void) {
   int bottom = 115;
   for (int i = 0; i < statCount(); i++) {
+    if (!skillVisible(i)) continue;
     int y = rawStatY(i);
     if (y >= 0 && y + ROW_HEIGHT > bottom) bottom = y + ROW_HEIGHT;
   }
   return max(0, (bottom - 604 + ROW_HEIGHT - 1) / ROW_HEIGHT);
 }
 static int statY(int i) {
+  if (!skillVisible(i)) return -1;
   int y = rawStatY(i);
   if (y < 0) return -1;
   y -= min(skillScroll, maxSkillScroll()) * ROW_HEIGHT;
@@ -638,7 +717,7 @@ static void anatomy(void) {
 }
 static void conditionColor(HRGN shape, int part, bool outline) {
   int s = severity(part);
-  bool mixed = beneficial(part) && s != BENEFICIAL;
+  bool mixed = beneficial(part) && s != BENEFICIAL && s != LIMB_LOSS;
   RECT bounds;
   GetRgnBox(shape, &bounds);
   for (int half = 0; half < (mixed ? 2 : 1); half++) {
@@ -669,6 +748,7 @@ static int hit(POINT pt) {
   return -1;
 }
 static int filtered[MAX_ITEMS], count;
+static unsigned severityMask = (1u << (LIMB_LOSS + 1)) - 2;
 static void draw(void) {
   memset(hits, 0, sizeof hits);
   SetBkMode(dc, TRANSPARENT);
@@ -697,7 +777,14 @@ static void draw(void) {
                   : L"D20   /   SKILL CHECKS",
          bold, FG, 0);
   }
-  button(12, 934, 73, 84, 28, L"+ Skill");
+  int selectedSeverities = 0;
+  for (int i = 1; i <= LIMB_LOSS; i++)
+    if (severityMask & (1u << i)) selectedSeverities++;
+  wchar_t filterLabel[48];
+  if (selectedSeverities == LIMB_LOSS) wcscpy(filterLabel, L"Filter: All");
+  else swprintf(filterLabel, 48, L"Filter: %d/%d", selectedSeverities, LIMB_LOSS);
+  button(282, 505, 74, 137, 26, filterLabel);
+  button(12, 919, 73, 99, 28, L"+/- Skill");
   box(22, 114, 262, 462, 0x1a1c1a);
   for (int y = 120; y < 574; y += 16)
     box(23, y, 260, 1, 0x202220);
@@ -716,7 +803,7 @@ static void draw(void) {
     box(22, 545, 262, 27, DARK);
     text(24, 545, 258, 27, parts[hover - 100], bold, FG, DT_CENTER);
   }
-  for (int i = 1; i <= BENEFICIAL; i++) {
+  for (int i = 1; i <= LIMB_LOSS; i++) {
     int x = 24 + 130 * ((i - 1) % 2), y = 580 + 22 * ((i - 1) / 2);
     box(x, y + 5, 10, 10, colors[i]);
     text(x + 17, y, 110, 20, levels[i], font, MUTED, 0);
@@ -730,8 +817,10 @@ static void draw(void) {
        FG, 0);
   count = 0;
   for (int i = 0; i < player.count; i++)
-    if (region < 0 || player.injuries[i].part == region)
+    if ((region < 0 || player.injuries[i].part == region) &&
+        (severityMask & (1u << player.injuries[i].effect.severity)))
       filtered[count++] = i;
+  page = min(page, max(0, (count - 1) / 5));
   if (!count)
     text(318, 215, 320, 28, L"No active conditions", font, GREEN, 0);
   wchar_t s[160];
@@ -769,6 +858,7 @@ static void draw(void) {
   text(385, 561, 190, 30, s, font, MUTED, DT_CENTER);
   button(4, 315, 600, 333, 35, L"+ Add condition");
   for (int i = 0; i < statCount(); i++) {
+    if (!skillVisible(i)) continue;
     int y = statY(i), v = total(i);
     if (y < 0)
       continue;
@@ -793,6 +883,8 @@ static void draw(void) {
     text(880, y, 61, ROW_HEIGHT, s, bold, v < 0 ? RED : v ? GREEN : MUTED, DT_RIGHT);
     text(953, y, 55, ROW_HEIGHT, L"Roll", font, GOLD, DT_CENTER);
   }
+  button(280, 681, 610, 164, 29, L"Die Roll");
+  button(281, 853, 610, 164, 29, L"Notes");
 }
 static void describeBonus(int i, wchar_t *info, size_t capacity) {
   int attribute = attributeOf(i);
@@ -881,6 +973,124 @@ static void roll(int i) {
   } while (b >= 240);
   int die = b % 20 + 1;
   showRoll(i, die);
+}
+static HWND customCountBox, customSidesBox, customResults;
+static LRESULT CALLBACK customRollProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
+    wchar_t countText[16], sidesText[16], result[1024] = L"";
+    GetWindowText(customCountBox, countText, 16);
+    GetWindowText(customSidesBox, sidesText, 16);
+    int count = _wtoi(countText), sides = _wtoi(sidesText);
+    if (count < 1 || count > 100 || sides < 2 || sides > 10000) {
+      MessageBox(w, L"Choose 1–100 dice and 2–10000 sides.", L"Die roll", MB_ICONWARNING);
+      return 0;
+    }
+    for (int i = 0; i < count; i++) {
+      unsigned int b;
+      if (BCryptGenRandom(NULL, (PUCHAR)&b, sizeof b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) break;
+      wchar_t one[16];
+      swprintf(one, 16, L"%ls%d", i ? L", " : L"", b % sides + 1);
+      wcscat(result, one);
+    }
+    SetWindowText(customResults, result);
+    return 0;
+  }
+  if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { DestroyWindow(w); return 0; }
+  return DefWindowProc(w, msg, wp, lp);
+}
+static void showCustomRoll(void) {
+  WNDCLASS wc = {0}; wc.hInstance = instance; wc.lpfnWndProc = customRollProc;
+  wc.lpszClassName = L"CustomRollZM"; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+  wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+  if (!RegisterClass(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+  HWND owner = window; RECT r, size = {0, 0, 360, 190}; GetWindowRect(owner, &r);
+  DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU; AdjustWindowRect(&size, style, FALSE);
+  int width = size.right-size.left, height = size.bottom-size.top;
+  HWND child = CreateWindow(wc.lpszClassName, L"Die roll", style,
+      (r.left+r.right-width)/2, (r.top+r.bottom-height)/2, width, height,
+      owner, NULL, instance, NULL);
+  if (!child) return;
+  HWND old = dialog; dialog = child;
+  label(L"Roll", 18, 18, 38); customCountBox = edit(58, 15, 52, 8);
+  SetWindowText(customCountBox, L"1"); label(L"x D", 116, 18, 32);
+  customSidesBox = edit(143, 15, 58, 8); SetWindowText(customSidesBox, L"20");
+  HWND rollButton = control(L"BUTTON", L"Roll", WS_TABSTOP | BS_DEFPUSHBUTTON, 125, 49, 100, 30, IDOK);
+  customResults = control(L"STATIC", L"", SS_CENTER, 18, 91, 308, 38, 0);
+  control(L"BUTTON", L"Close", WS_TABSTOP, 255, 135, 75, 28, IDCANCEL);
+  EnableWindow(owner, FALSE); ShowWindow(child, SW_SHOW); SetFocus(rollButton);
+  MSG m; while (IsWindow(child) && GetMessage(&m, NULL, 0, 0) > 0)
+    if (!IsDialogMessage(child, &m)) { TranslateMessage(&m); DispatchMessage(&m); }
+  EnableWindow(owner, TRUE); SetActiveWindow(owner); dialog = old;
+}
+static LRESULT CALLBACK notesProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
+    GetWindowText(noteBox, skillNotes, (int)(sizeof skillNotes / sizeof skillNotes[0]));
+    DestroyWindow(w); return 0;
+  }
+  if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { DestroyWindow(w); return 0; }
+  return DefWindowProc(w, msg, wp, lp);
+}
+static void showNotes(void) {
+  WNDCLASS wc = {0}; wc.hInstance = instance; wc.lpfnWndProc = notesProc;
+  wc.lpszClassName = L"NotesZM"; wc.hCursor = LoadCursor(NULL, IDC_IBEAM);
+  wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+  if (!RegisterClass(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+  RECT r, size = {0, 0, 420, 330}; GetWindowRect(window, &r);
+  DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU; AdjustWindowRect(&size, style, FALSE);
+  int width = size.right-size.left, height = size.bottom-size.top;
+  HWND child = CreateWindow(wc.lpszClassName, L"Notes", style,
+      (r.left+r.right-width)/2, (r.top+r.bottom-height)/2, width, height,
+      window, NULL, instance, NULL);
+  if (!child) return;
+  HWND old = dialog; dialog = child;
+  noteBox = control(L"EDIT", skillNotes, WS_TABSTOP | WS_BORDER | WS_VSCROLL |
+      ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 14, 14, 376, 245, 730);
+  control(L"BUTTON", L"Cancel", WS_TABSTOP, 220, 270, 80, 28, IDCANCEL);
+  control(L"BUTTON", L"Save", WS_TABSTOP | BS_DEFPUSHBUTTON, 310, 270, 80, 28, IDOK);
+  EnableWindow(window, FALSE); ShowWindow(child, SW_SHOW); SetFocus(noteBox);
+  MSG m; while (IsWindow(child) && GetMessage(&m, NULL, 0, 0) > 0)
+    if (!IsDialogMessage(child, &m)) { TranslateMessage(&m); DispatchMessage(&m); }
+  EnableWindow(window, TRUE); SetActiveWindow(window); dialog = old;
+}
+static HWND severityChecks[LIMB_LOSS + 1];
+static LRESULT CALLBACK severityFilterProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_COMMAND && LOWORD(wp) >= 720 && LOWORD(wp) <= 720 + LIMB_LOSS) {
+    int severity = LOWORD(wp) - 720;
+    if (severity > 0) {
+      if (SendMessage(severityChecks[severity], BM_GETCHECK, 0, 0) == BST_CHECKED)
+        severityMask |= 1u << severity;
+      else severityMask &= ~(1u << severity);
+    }
+    page = 0;
+    return 0;
+  }
+  if (msg == WM_COMMAND && LOWORD(wp) == IDOK) { DestroyWindow(w); return 0; }
+  return DefWindowProc(w, msg, wp, lp);
+}
+static void showSeverityFilter(void) {
+  WNDCLASS wc = {0}; wc.hInstance = instance; wc.lpfnWndProc = severityFilterProc;
+  wc.lpszClassName = L"SeverityFilterZM"; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+  wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+  if (!RegisterClass(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+  RECT r, size = {0, 0, 240, 300}; GetWindowRect(window, &r);
+  DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU; AdjustWindowRect(&size, style, FALSE);
+  int width = size.right-size.left, height = size.bottom-size.top;
+  HWND child = CreateWindow(wc.lpszClassName, L"Condition severity filter", style,
+      (r.left+r.right-width)/2, (r.top+r.bottom-height)/2, width, height,
+      window, NULL, instance, NULL);
+  if (!child) return;
+  HWND old = dialog; dialog = child;
+  for (int i = 1; i <= LIMB_LOSS; i++) {
+    severityChecks[i] = control(L"BUTTON", levels[i], WS_TABSTOP | BS_AUTOCHECKBOX,
+                                22, 14 + (i - 1) * 34, 180, 28, 720 + i);
+    SendMessage(severityChecks[i], BM_SETCHECK,
+                (severityMask & (1u << i)) ? BST_CHECKED : BST_UNCHECKED, 0);
+  }
+  control(L"BUTTON", L"Close", WS_TABSTOP | BS_DEFPUSHBUTTON, 130, 225, 80, 30, IDOK);
+  EnableWindow(window, FALSE); ShowWindow(child, SW_SHOW); SetFocus(severityChecks[1]);
+  MSG m; while (IsWindow(child) && GetMessage(&m, NULL, 0, 0) > 0)
+    if (!IsDialogMessage(child, &m)) { TranslateMessage(&m); DispatchMessage(&m); }
+  EnableWindow(window, TRUE); SetActiveWindow(window); dialog = old;
 }
 // Share the same aspect-preserving viewport between drawing and mouse input.
 static RECT viewport(int width, int height) {
@@ -1055,12 +1265,13 @@ static LRESULT CALLBACK mainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       if (item < count) {
         Injury *condition = &player.injuries[filtered[item]];
         condition->disabled = !condition->disabled;
+        deactivateDistalConditions(&player);
         commit();
       }
     } else if (id >= 100 && id < 100 + PARTS) {
       region = id - 100;
       page = 0;
-    } else if (id >= COLLAPSE_ID && id < COLLAPSE_ID + STAT_COUNT / 3) {
+    } else if (id >= COLLAPSE_ID && id < COLLAPSE_ID + ATTRIBUTE_COUNT) {
       collapsed[id - COLLAPSE_ID] = !collapsed[id - COLLAPSE_ID];
       skillScroll = min(skillScroll, maxSkillScroll());
       updateBonusTools(false);
@@ -1069,6 +1280,9 @@ static LRESULT CALLBACK mainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     else if (id >= 20 && id < 25)
       form(EDIT, filtered[page * 5 + id - 20]);
     else if (id == 12) newSkillForm();
+    else if (id == 280) showCustomRoll();
+    else if (id == 281) showNotes();
+    else if (id == 282) showSeverityFilter();
     else if (id == 8) {
       region = -1;
       page = 0;
